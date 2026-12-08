@@ -4,5 +4,6 @@ coverage/
 .env
 .env.local
 .env.*.local
+.neon
 *.log
 .DS_Store

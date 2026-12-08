@@ -30,6 +30,10 @@ export class EnvironmentVariables {
   DATABASE_URL: string;
 
   @IsOptional()
+  @IsString()
+  DATABASE_URL_UNPOOLED?: string;
+
+  @IsOptional()
   @Transform(({ value }) => value === true || value === 'true')
   @IsBoolean()
   DB_SSL = false;
