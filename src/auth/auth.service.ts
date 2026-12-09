@@ -6,7 +6,6 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
-import * as bcrypt from 'bcryptjs';
 import { QueryFailedError, Repository } from 'typeorm';
 import { ErrorCode } from '../common/constants/error-codes';
 import { Role } from '../common/constants/roles';
@@ -19,10 +18,7 @@ import { UsersService } from '../users/users.service';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 import { JwtPayload } from './interfaces/jwt-payload.interface';
-
-// Precomputed valid bcrypt hash used to keep login timing consistent for unknown emails.
-const DUMMY_PASSWORD_HASH =
-  '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
+import { PasswordService } from './password.service';
 
 export interface AuthResponse {
   accessToken: string;
@@ -47,17 +43,16 @@ export interface UserProfileResponse {
 @Injectable()
 export class AuthService {
   private readonly defaultInstanceLimit: number;
-  private readonly bcryptRounds: number;
 
   constructor(
     private readonly usersService: UsersService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
+    private readonly passwordService: PasswordService,
     @InjectRepository(ProductInstance)
     private readonly instancesRepo: Repository<ProductInstance>,
   ) {
     this.defaultInstanceLimit = this.configService.get<number>('DEFAULT_INSTANCE_LIMIT', 3);
-    this.bcryptRounds = this.configService.get<string>('NODE_ENV') === 'test' ? 6 : 12;
   }
 
   async register(dto: RegisterDto): Promise<AuthResponse> {
@@ -69,7 +64,7 @@ export class AuthService {
       });
     }
 
-    const passwordHash = await bcrypt.hash(dto.password, this.bcryptRounds);
+    const passwordHash = await this.passwordService.hash(dto.password);
 
     let user: User;
     try {
@@ -93,8 +88,7 @@ export class AuthService {
 
   async login(dto: LoginDto): Promise<AuthResponse> {
     const user = await this.usersService.findByEmailWithPassword(dto.email);
-    const hashToCompare = user?.passwordHash ?? DUMMY_PASSWORD_HASH;
-    const isPasswordValid = await bcrypt.compare(dto.password, hashToCompare);
+    const isPasswordValid = await this.passwordService.verify(dto.password, user?.passwordHash);
 
     if (!user || !isPasswordValid) {
       throw new UnauthorizedException({
