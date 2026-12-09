@@ -16,15 +16,19 @@ services:
         value: "true"
       - key: DEFAULT_INSTANCE_LIMIT
         value: "3"
+      - key: SELF_DEACTIVATION_COOLDOWN_SECONDS
+        value: "0"
       - key: JWT_EXPIRES_IN
         value: 1h
+      # Render generates a random value on first deploy. Rotating it invalidates all issued tokens.
       - key: JWT_SECRET
         generateValue: true
+      # Secrets below are set in the Render dashboard, never committed.
       - key: DATABASE_URL
         sync: false
       - key: DATABASE_URL_UNPOOLED
         sync: false
       - key: ADMIN_EMAIL
-        value: admin@example.com
+        sync: false
       - key: ADMIN_PASSWORD
         sync: false
