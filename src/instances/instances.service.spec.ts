@@ -67,16 +67,20 @@ describe('InstancesService', () => {
       findOne: jest.fn(),
     };
 
+    service = buildService({ DEFAULT_INSTANCE_LIMIT: 3, SELF_DEACTIVATION_COOLDOWN_SECONDS: 0 });
+  });
+
+  function buildService(config: Record<string, number>): InstancesService {
     const configService = {
-      get: jest.fn().mockReturnValue(3),
+      get: jest.fn((key: string, fallback?: unknown) => config[key] ?? fallback),
     } as unknown as ConfigService;
 
-    service = new InstancesService(
+    return new InstancesService(
       dataSource as unknown as DataSource,
       configService,
       instancesRepo as unknown as Repository<ProductInstance>,
     );
-  });
+  }
 
   describe('register', () => {
     const dto = {
@@ -145,6 +149,48 @@ describe('InstancesService', () => {
       });
     });
 
+    it('keeps self-deactivated slots reserved during the cooldown window', async () => {
+      service = buildService({ DEFAULT_INSTANCE_LIMIT: 3, SELF_DEACTIVATION_COOLDOWN_SECONDS: 3600 });
+      queryBuilder.getOne.mockResolvedValue({ id: 'user-1', instanceLimit: null } as User);
+      manager.findOne.mockResolvedValue(null);
+      manager.count.mockResolvedValueOnce(2).mockResolvedValueOnce(1); // 2 active + 1 cooling down
+
+      await expect(service.register('user-1', dto)).rejects.toMatchObject({
+        response: { code: ErrorCode.INSTANCE_LIMIT_REACHED },
+      });
+      expect(manager.count).toHaveBeenLastCalledWith(
+        ProductInstance,
+        expect.objectContaining({
+          where: expect.objectContaining({
+            status: InstanceStatus.DEACTIVATED,
+            deactivatedById: 'user-1',
+          }),
+        }),
+      );
+    });
+
+    it('allows registration when cooldown slots still leave room under the limit', async () => {
+      service = buildService({ DEFAULT_INSTANCE_LIMIT: 3, SELF_DEACTIVATION_COOLDOWN_SECONDS: 3600 });
+      queryBuilder.getOne.mockResolvedValue({ id: 'user-1', instanceLimit: null } as User);
+      manager.findOne.mockResolvedValue(null);
+      manager.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1);
+
+      await expect(service.register('user-1', dto)).resolves.toMatchObject({
+        status: InstanceStatus.ACTIVE,
+        deactivatedById: null,
+      });
+    });
+
+    it('does not query cooldown slots when the cooldown is disabled', async () => {
+      queryBuilder.getOne.mockResolvedValue({ id: 'user-1', instanceLimit: null } as User);
+      manager.findOne.mockResolvedValue(null);
+      manager.count.mockResolvedValue(0);
+
+      await service.register('user-1', dto);
+
+      expect(manager.count).toHaveBeenCalledTimes(1);
+    });
+
     it('throws UnauthorizedException if user no longer exists', async () => {
       queryBuilder.getOne.mockResolvedValue(null);
 
@@ -171,6 +217,7 @@ describe('InstancesService', () => {
       expect(instancesRepo.findAndCount).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { ownerId: 'user-1' },
+          order: { createdAt: 'DESC', id: 'DESC' },
           take: 20,
           skip: 0,
         }),
@@ -215,20 +262,42 @@ describe('InstancesService', () => {
   });
 
   describe('deactivate', () => {
-    it('deactivates an active instance with a row lock', async () => {
-      const instance = {
+    const activeInstance = (): ProductInstance =>
+      ({
         id: 'inst-1',
         ownerId: 'user-1',
         status: InstanceStatus.ACTIVE,
         deactivatedAt: null,
-      } as ProductInstance;
-      queryBuilder.getOne.mockResolvedValue(instance);
+        deactivatedById: null,
+      }) as ProductInstance;
 
-      const result = await service.deactivate('inst-1');
+    it('lets an admin deactivate any instance with a row lock and records the actor', async () => {
+      queryBuilder.getOne.mockResolvedValue(activeInstance());
+
+      const result = await service.deactivate(adminActor, 'inst-1');
 
       expect(queryBuilder.setLock).toHaveBeenCalledWith('pessimistic_write');
       expect(result.status).toBe(InstanceStatus.DEACTIVATED);
       expect(result.deactivatedAt).toBeInstanceOf(Date);
+      expect(result.deactivatedById).toBe(adminActor.id);
+    });
+
+    it('lets the owner deactivate their own instance', async () => {
+      queryBuilder.getOne.mockResolvedValue(activeInstance());
+
+      const result = await service.deactivate(customerActor, 'inst-1');
+
+      expect(result.status).toBe(InstanceStatus.DEACTIVATED);
+      expect(result.deactivatedById).toBe(customerActor.id);
+    });
+
+    it('forbids a customer from deactivating another user instance', async () => {
+      queryBuilder.getOne.mockResolvedValue({ ...activeInstance(), ownerId: 'user-2' });
+
+      await expect(service.deactivate(customerActor, 'inst-1')).rejects.toMatchObject({
+        response: { code: ErrorCode.INSTANCE_FORBIDDEN },
+      });
+      expect(manager.save).not.toHaveBeenCalled();
     });
 
     it('rejects deactivating an already deactivated instance with ConflictException', async () => {
@@ -239,7 +308,7 @@ describe('InstancesService', () => {
         deactivatedAt: new Date(),
       } as ProductInstance);
 
-      await expect(service.deactivate('inst-1')).rejects.toMatchObject({
+      await expect(service.deactivate(adminActor, 'inst-1')).rejects.toMatchObject({
         response: { code: ErrorCode.INSTANCE_ALREADY_DEACTIVATED },
       });
     });
@@ -247,7 +316,7 @@ describe('InstancesService', () => {
     it('rejects missing instance with NotFoundException', async () => {
       queryBuilder.getOne.mockResolvedValue(null);
 
-      await expect(service.deactivate('missing')).rejects.toThrow(NotFoundException);
+      await expect(service.deactivate(adminActor, 'missing')).rejects.toThrow(NotFoundException);
     });
   });
 });

@@ -72,15 +72,24 @@ export class InstancesController {
   }
 
   @Post(':id/deactivate')
-  @Roles(Role.ADMIN)
+  @Roles(Role.CUSTOMER, Role.ADMIN)
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Deactivate an active product instance (admin only)' })
+  @ApiOperation({
+    summary: 'Deactivate an active product instance (owner or admin)',
+    description:
+      'Owners can deactivate their own instances; admins can deactivate any instance. ' +
+      'The actor is recorded in deactivatedById. When SELF_DEACTIVATION_COOLDOWN_SECONDS is set, ' +
+      'slots freed by an owner keep counting toward their limit until the cooldown elapses.',
+  })
   @ApiResponse({ status: 200, description: 'Product instance deactivated' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
-  @ApiResponse({ status: 403, description: 'Admin role required' })
+  @ApiResponse({ status: 403, description: 'Instance belongs to another user' })
   @ApiResponse({ status: 404, description: 'Instance not found' })
   @ApiResponse({ status: 409, description: 'Instance is already deactivated' })
-  deactivate(@Param('id', new ParseUUIDPipe()) id: string): Promise<ProductInstance> {
-    return this.instancesService.deactivate(id);
+  deactivate(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ): Promise<ProductInstance> {
+    return this.instancesService.deactivate(user, id);
   }
 }

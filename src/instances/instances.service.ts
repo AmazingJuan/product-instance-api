@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, FindOptionsWhere, QueryFailedError, Repository } from 'typeorm';
+import { DataSource, FindOptionsWhere, MoreThan, QueryFailedError, Repository } from 'typeorm';
 import { ErrorCode } from '../common/constants/error-codes';
 import { Role } from '../common/constants/roles';
 import { AuthenticatedUser } from '../common/decorators/current-user.decorator';
@@ -28,6 +28,7 @@ export interface PaginatedInstances {
 @Injectable()
 export class InstancesService {
   private readonly defaultInstanceLimit: number;
+  private readonly selfDeactivationCooldownMs: number;
 
   constructor(
     private readonly dataSource: DataSource,
@@ -36,6 +37,8 @@ export class InstancesService {
     private readonly instancesRepo: Repository<ProductInstance>,
   ) {
     this.defaultInstanceLimit = this.configService.get<number>('DEFAULT_INSTANCE_LIMIT', 3);
+    this.selfDeactivationCooldownMs =
+      this.configService.get<number>('SELF_DEACTIVATION_COOLDOWN_SECONDS', 0) * 1000;
   }
 
   async register(ownerId: string, dto: RegisterInstanceDto): Promise<ProductInstance> {
@@ -83,6 +86,28 @@ export class InstancesService {
           });
         }
 
+        // Slots freed by the owner's own deactivations stay reserved during the cooldown window,
+        // so a licence cannot be rotated across more servers than the limit by rapid cycling.
+        if (this.selfDeactivationCooldownMs > 0) {
+          const coolingDown = await manager.count(ProductInstance, {
+            where: {
+              ownerId,
+              status: InstanceStatus.DEACTIVATED,
+              deactivatedById: ownerId,
+              deactivatedAt: MoreThan(new Date(Date.now() - this.selfDeactivationCooldownMs)),
+            },
+          });
+
+          if (activeCount + coolingDown >= effectiveLimit) {
+            throw new ConflictException({
+              code: ErrorCode.INSTANCE_LIMIT_REACHED,
+              message:
+                `Active instance limit (${effectiveLimit}) reached: ${coolingDown} recently ` +
+                'self-deactivated slot(s) are still in their cooldown period',
+            });
+          }
+        }
+
         const instance = manager.create(ProductInstance, {
           ownerId,
           productId: dto.productId,
@@ -92,6 +117,7 @@ export class InstancesService {
           status: InstanceStatus.ACTIVE,
           activatedAt: new Date(),
           deactivatedAt: null,
+          deactivatedById: null,
         });
 
         return await manager.save(ProductInstance, instance);
@@ -136,7 +162,8 @@ export class InstancesService {
 
     const [data, total] = await this.instancesRepo.findAndCount({
       where,
-      order: { createdAt: 'DESC' },
+      // id breaks ties between rows created in the same instant, keeping pages stable.
+      order: { createdAt: 'DESC', id: 'DESC' },
       take: limit,
       skip: offset,
     });
@@ -170,7 +197,8 @@ export class InstancesService {
     return instance;
   }
 
-  async deactivate(instanceId: string): Promise<ProductInstance> {
+  /** Owners may deactivate their own instances; admins may deactivate any instance. */
+  async deactivate(actor: AuthenticatedUser, instanceId: string): Promise<ProductInstance> {
     return this.dataSource.transaction(async (manager) => {
       const instance = await manager
         .createQueryBuilder(ProductInstance, 'instance')
@@ -185,6 +213,13 @@ export class InstancesService {
         });
       }
 
+      if (actor.role !== Role.ADMIN && instance.ownerId !== actor.id) {
+        throw new ForbiddenException({
+          code: ErrorCode.INSTANCE_FORBIDDEN,
+          message: 'You do not have permission to deactivate this product instance',
+        });
+      }
+
       if (instance.status === InstanceStatus.DEACTIVATED) {
         throw new ConflictException({
           code: ErrorCode.INSTANCE_ALREADY_DEACTIVATED,
@@ -194,6 +229,7 @@ export class InstancesService {
 
       instance.status = InstanceStatus.DEACTIVATED;
       instance.deactivatedAt = new Date();
+      instance.deactivatedById = actor.id;
 
       return manager.save(ProductInstance, instance);
     });
