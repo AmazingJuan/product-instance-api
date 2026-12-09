@@ -38,11 +38,19 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     const resolved = this.resolveException(exception);
 
+    const requestIdHeader = response.getHeader('x-request-id');
+    const requestId = typeof requestIdHeader === 'string' ? requestIdHeader : undefined;
+
     if (resolved.statusCode >= HttpStatus.INTERNAL_SERVER_ERROR) {
       this.logger.error(
-        `Unhandled exception on ${request.method} ${request.url}`,
+        `Unhandled exception on ${request.method} ${request.originalUrl ?? request.url}` +
+          (requestId ? ` [${requestId}]` : ''),
         exception instanceof Error ? exception.stack : String(exception),
       );
+    }
+
+    if (response.headersSent) {
+      return;
     }
 
     response.status(resolved.statusCode).json({
@@ -50,7 +58,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
       code: resolved.code,
       message: resolved.message,
       timestamp: new Date().toISOString(),
-      path: request.url,
+      path: request.originalUrl ?? request.url,
+      ...(requestId ? { requestId } : {}),
     });
   }
 
@@ -163,8 +172,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
           code: ErrorCode.VALIDATION_ERROR,
           message: 'Invalid identifier format',
         };
-      case '55P03':
-      case '40001':
+      case '55P03': // lock_not_available (lock_timeout)
+      case '57014': // query_canceled (statement_timeout)
+      case '40001': // serialization_failure
+      case '40P01': // deadlock_detected
         return {
           statusCode: HttpStatus.SERVICE_UNAVAILABLE,
           code: ErrorCode.SERVICE_BUSY,
@@ -186,11 +197,17 @@ export class AllExceptionsFilter implements ExceptionFilter {
       case HttpStatus.UNAUTHORIZED:
         return ErrorCode.UNAUTHORIZED;
       case HttpStatus.FORBIDDEN:
-        return ErrorCode.INSTANCE_FORBIDDEN;
+        return ErrorCode.FORBIDDEN;
       case HttpStatus.NOT_FOUND:
-        return ErrorCode.INSTANCE_NOT_FOUND;
+        return ErrorCode.NOT_FOUND;
+      case HttpStatus.CONFLICT:
+        return ErrorCode.CONFLICT;
+      case HttpStatus.PAYLOAD_TOO_LARGE:
+        return ErrorCode.PAYLOAD_TOO_LARGE;
       case HttpStatus.TOO_MANY_REQUESTS:
         return ErrorCode.RATE_LIMIT_EXCEEDED;
+      case HttpStatus.SERVICE_UNAVAILABLE:
+        return ErrorCode.SERVICE_UNAVAILABLE;
       default:
         return ErrorCode.INTERNAL_ERROR;
     }
