@@ -30,10 +30,10 @@ describe('Product Instance API (e2e)', () => {
 
     app = moduleRef.createNestApplication({ bodyParser: false });
     configureApp(app);
+    // Schema is migrated by test/global-setup.ts before any app boots (same order as production).
     await app.init();
 
     dataSource = app.get(DataSource);
-    await dataSource.runMigrations();
   });
 
   beforeEach(async () => {
@@ -74,6 +74,26 @@ describe('Product Instance API (e2e)', () => {
         .expect(200);
       expect(res.body).toEqual({ status: 'ok', database: 'up' });
       expect(res.headers['x-request-id']).toBe('trace-123');
+    });
+
+    it('GET /health/live responds without touching the database', async () => {
+      await request(app.getHttpServer()).get('/health/live').expect(200, { status: 'ok' });
+    });
+
+    it('returns a generic NOT_FOUND code (with requestId) for unknown routes', async () => {
+      const res = await request(app.getHttpServer())
+        .get('/api/v1/does-not-exist')
+        .set('x-request-id', 'trace-404')
+        .expect(404);
+      expect(res.body.code).toBe(ErrorCode.NOT_FOUND);
+      expect(res.body.requestId).toBe('trace-404');
+    });
+
+    it('rejects passwords longer than the 72-byte bcrypt limit', async () => {
+      await request(app.getHttpServer())
+        .post('/api/v1/auth/register')
+        .send({ email: 'long@example.com', password: 'Ä'.repeat(37) }) // 74 bytes, 37 chars
+        .expect(400);
     });
 
     it('registers users with CUSTOMER role, blocks role injection, and returns profile', async () => {
@@ -186,6 +206,7 @@ describe('Product Instance API (e2e)', () => {
         .expect(200);
       expect(deactivated.body.status).toBe(InstanceStatus.DEACTIVATED);
       expect(deactivated.body.deactivatedAt).not.toBeNull();
+      expect(deactivated.body.deactivatedById).toBe(admin.user.id);
 
       // Re-registering the same productId + instanceKey is allowed after deactivation
       const reregistered = await request(app.getHttpServer())
@@ -207,7 +228,7 @@ describe('Product Instance API (e2e)', () => {
   });
 
   describe('RBAC & ownership authorization checks', () => {
-    it('forbids customers from deactivating their own or others instances', async () => {
+    it('lets owners deactivate their own instances but never other users instances', async () => {
       const alice = await registerUser('alice@example.com');
       const bob = await registerUser('bob@example.com');
 
@@ -217,19 +238,12 @@ describe('Product Instance API (e2e)', () => {
         .send({ productId: 'plugin-a', instanceKey: 'shared-key' })
         .expect(201);
 
-      // Alice CANNOT deactivate her own instance (admin-only action)
-      const ownDeactivate = await request(app.getHttpServer())
-        .post(`/api/v1/instances/${aliceInstance.body.id}/deactivate`)
-        .set('Authorization', `Bearer ${alice.accessToken}`)
-        .expect(403);
-      expect(ownDeactivate.body.code).toBe(ErrorCode.INSUFFICIENT_ROLE);
-
       // Bob CANNOT deactivate Alice's instance
       const otherDeactivate = await request(app.getHttpServer())
         .post(`/api/v1/instances/${aliceInstance.body.id}/deactivate`)
         .set('Authorization', `Bearer ${bob.accessToken}`)
         .expect(403);
-      expect(otherDeactivate.body.code).toBe(ErrorCode.INSUFFICIENT_ROLE);
+      expect(otherDeactivate.body.code).toBe(ErrorCode.INSTANCE_FORBIDDEN);
 
       // Bob CANNOT read Alice's instance
       const forbiddenGet = await request(app.getHttpServer())
@@ -259,6 +273,21 @@ describe('Product Instance API (e2e)', () => {
         .set('Authorization', `Bearer ${bob.accessToken}`)
         .send({ productId: 'plugin-a', instanceKey: 'shared-key' })
         .expect(201);
+
+      // Alice CAN deactivate her own instance; the actor is recorded for auditing
+      const ownDeactivate = await request(app.getHttpServer())
+        .post(`/api/v1/instances/${aliceInstance.body.id}/deactivate`)
+        .set('Authorization', `Bearer ${alice.accessToken}`)
+        .expect(200);
+      expect(ownDeactivate.body.status).toBe(InstanceStatus.DEACTIVATED);
+      expect(ownDeactivate.body.deactivatedById).toBe(alice.user.id);
+
+      // A second attempt conflicts
+      const again = await request(app.getHttpServer())
+        .post(`/api/v1/instances/${aliceInstance.body.id}/deactivate`)
+        .set('Authorization', `Bearer ${alice.accessToken}`)
+        .expect(409);
+      expect(again.body.code).toBe(ErrorCode.INSTANCE_ALREADY_DEACTIVATED);
     });
 
     it('allows admins to inspect all instances and immediately honors role revocations', async () => {
@@ -303,10 +332,18 @@ describe('Product Instance API (e2e)', () => {
         .update({ id: admin.user.id }, { role: Role.CUSTOMER });
 
       const revoked = await request(app.getHttpServer())
+        .patch(`/api/v1/users/${alice.user.id}/limit`)
+        .set('Authorization', `Bearer ${admin.accessToken}`)
+        .send({ instanceLimit: 10 })
+        .expect(403);
+      expect(revoked.body.code).toBe(ErrorCode.INSUFFICIENT_ROLE);
+
+      // ...and can no longer deactivate other users' instances
+      const revokedDeactivate = await request(app.getHttpServer())
         .post(`/api/v1/instances/${aliceInst.body.id}/deactivate`)
         .set('Authorization', `Bearer ${admin.accessToken}`)
         .expect(403);
-      expect(revoked.body.code).toBe(ErrorCode.INSUFFICIENT_ROLE);
+      expect(revokedDeactivate.body.code).toBe(ErrorCode.INSTANCE_FORBIDDEN);
     });
   });
 

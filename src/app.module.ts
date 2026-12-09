@@ -15,6 +15,9 @@ import { UsersModule } from './users/users.module';
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      // Tests must be hermetic: a developer's local .env (e.g. ADMIN_EMAIL, a remote DATABASE_URL)
+      // must never leak into the test process.
+      ignoreEnvFile: process.env.NODE_ENV === 'test',
       validate: validateEnv,
     }),
     ThrottlerModule.forRootAsync({
