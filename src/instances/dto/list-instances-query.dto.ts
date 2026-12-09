@@ -31,10 +31,11 @@ export class ListInstancesQueryDto {
   @Max(100)
   limit = 50;
 
-  @ApiPropertyOptional({ default: 0, minimum: 0 })
+  @ApiPropertyOptional({ default: 0, minimum: 0, maximum: 100000 })
   @Transform(({ value }) => (value !== undefined ? Number(value) : 0))
   @IsOptional()
   @IsInt()
   @Min(0)
+  @Max(100_000)
   offset = 0;
 }
