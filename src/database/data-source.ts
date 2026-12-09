@@ -1,37 +1,18 @@
-import { DataSource, DataSourceOptions } from 'typeorm';
-import { ProductInstance } from '../instances/entities/product-instance.entity';
-import { User } from '../users/entities/user.entity';
-import { InitialSchema1740000000000 } from './migrations/1740000000000-InitialSchema';
+import { existsSync } from 'fs';
+import { DataSource } from 'typeorm';
+import { buildDataSourceOptions, migrationConnectionConfig } from './data-source.options';
 
-export function buildDataSourceOptions(
-  databaseUrl: string,
-  sslEnabled: boolean,
-): DataSourceOptions {
-  const requiresSsl = sslEnabled || /[?&]sslmode=(require|verify-ca|verify-full)/i.test(databaseUrl);
-  const isPooledEndpoint = /-pooler\./i.test(databaseUrl);
-
-  return {
-    type: 'postgres',
-    url: databaseUrl,
-    ssl: requiresSsl ? { rejectUnauthorized: false } : false,
-    entities: [User, ProductInstance],
-    migrations: [InitialSchema1740000000000],
-    synchronize: false,
-    extra: {
-      max: isPooledEndpoint ? 10 : 20,
-      idleTimeoutMillis: 30_000,
-      connectionTimeoutMillis: 10_000,
-      query_timeout: 10_000,
-      ...(!isPooledEndpoint ? { statement_timeout: 10_000, lock_timeout: 5_000 } : {}),
-    },
-  };
+function loadLocalEnvFile(): void {
+  // Convenience for local CLI usage; in containers the variables come from the environment.
+  if (process.env.NODE_ENV !== 'production' && existsSync('.env')) {
+    process.loadEnvFile('.env');
+  }
 }
 
-// Prefer direct/unpooled connection for TypeORM CLI migrations (required by PgBouncer / Neon pooler).
-const migrationDatabaseUrl =
-  process.env.DATABASE_URL_UNPOOLED ??
-  process.env.DATABASE_URL ??
-  'postgresql://postgres:postgres@localhost:5432/product_instances';
-const sslEnabled = process.env.DB_SSL === 'true';
+export function createMigrationDataSource(): DataSource {
+  loadLocalEnvFile();
+  return new DataSource(buildDataSourceOptions(migrationConnectionConfig()));
+}
 
-export default new DataSource(buildDataSourceOptions(migrationDatabaseUrl, sslEnabled));
+// Default export consumed by the TypeORM CLI (`typeorm -d <this file>`); not imported by the app.
+export default createMigrationDataSource();

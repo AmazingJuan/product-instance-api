@@ -6,7 +6,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from './auth/auth.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { validateEnv } from './config/env.validation';
-import { buildDataSourceOptions } from './database/data-source';
+import { buildDataSourceOptions } from './database/data-source.options';
 import { HealthModule } from './health/health.module';
 import { InstancesModule } from './instances/instances.module';
 import { UsersModule } from './users/users.module';
@@ -32,10 +32,11 @@ import { UsersModule } from './users/users.module';
     TypeOrmModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (configService: ConfigService) =>
-        buildDataSourceOptions(
-          configService.getOrThrow<string>('DATABASE_URL'),
-          configService.get<boolean>('DB_SSL', false),
-        ),
+        buildDataSourceOptions({
+          url: configService.getOrThrow<string>('DATABASE_URL'),
+          ssl: configService.get<boolean>('DB_SSL', false),
+          sslCa: configService.get<string>('DB_SSL_CA'),
+        }),
     }),
     HealthModule,
     UsersModule,
