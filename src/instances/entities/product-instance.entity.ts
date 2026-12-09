@@ -17,11 +17,12 @@ export enum InstanceStatus {
 }
 
 @Entity({ name: 'product_instances' })
-@Index('idx_product_instances_owner_status', ['ownerId', 'status'])
-@Index('uq_product_instances_active_key', ['ownerId', 'productId', 'instanceKey'], {
-  unique: true,
-  where: `"status" = 'ACTIVE'`,
-})
+// Indexes are defined in migrations (DESC ordering / partial predicates); `synchronize: false`
+// tells TypeORM they exist but are managed manually, so schema diffs stay clean.
+@Index('idx_product_instances_owner_status', { synchronize: false })
+@Index('idx_product_instances_owner_deactivated_at', { synchronize: false })
+@Index('idx_product_instances_created_at', { synchronize: false })
+@Index('uq_product_instances_active_key', { synchronize: false })
 @Check(
   'chk_product_instances_status_deactivated_at',
   `("status" = 'ACTIVE' AND "deactivated_at" IS NULL) OR ("status" = 'DEACTIVATED' AND "deactivated_at" IS NOT NULL)`,
@@ -39,7 +40,7 @@ export class ProductInstance {
     onDelete: 'CASCADE',
     nullable: false,
   })
-  @JoinColumn({ name: 'owner_id' })
+  @JoinColumn({ name: 'owner_id', foreignKeyConstraintName: 'fk_product_instances_owner' })
   owner: User;
 
   @Column({ name: 'product_id', type: 'varchar', length: 100 })
@@ -67,6 +68,14 @@ export class ProductInstance {
 
   @Column({ name: 'deactivated_at', type: 'timestamptz', nullable: true })
   deactivatedAt: Date | null;
+
+  /** User (owner or admin) who deactivated the instance; null while active or if that user was deleted. */
+  @Column({ name: 'deactivated_by_id', type: 'uuid', nullable: true })
+  deactivatedById: string | null;
+
+  @ManyToOne(() => User, { onDelete: 'SET NULL', nullable: true })
+  @JoinColumn({ name: 'deactivated_by_id', foreignKeyConstraintName: 'fk_product_instances_deactivated_by' })
+  deactivatedBy?: User | null;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
