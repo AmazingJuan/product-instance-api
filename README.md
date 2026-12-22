@@ -1,6 +1,37 @@
 # Product Instance Management API
 
+[![CI](https://github.com/AmazingJuan/product-instance-api/actions/workflows/ci.yml/badge.svg)](https://github.com/AmazingJuan/product-instance-api/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![NestJS 11](https://img.shields.io/badge/NestJS-11-e0234e?logo=nestjs&logoColor=white)
+![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16-4169e1?logo=postgresql&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178c6?logo=typescript&logoColor=white)
+
 Standalone NestJS + PostgreSQL API for registering and deactivating product instances, with role-based access control, configurable limits, and safe handling for concurrent requests.
+
+**Why it exists:** a small, production-minded reference for licence-style "instance slots": users register
+product instances up to a limit, and the limit holds even when requests race each other. It is meant to be
+read, run and adapted.
+
+## Try it in two minutes
+
+```bash
+git clone https://github.com/AmazingJuan/product-instance-api.git && cd product-instance-api
+cp .env.example .env     # set POSTGRES_PASSWORD and JWT_SECRET (openssl rand -base64 48)
+docker compose up --build
+```
+
+```bash
+# 1. Create a user; the response contains an `accessToken` (JWT)
+TOKEN=$(curl -s -X POST localhost:3000/api/v1/auth/register -H 'Content-Type: application/json' \
+        -d '{"email":"alice@example.com","password":"StrongPass123!"}' | jq -r .accessToken)
+
+# 2. Register an instance (counts against the user's limit)
+curl -s -X POST localhost:3000/api/v1/instances -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' \
+     -d '{"productId":"skyblock-core","instanceKey":"srv-eu-west-01"}'
+```
+
+Interactive API docs are served at `http://localhost:3000/docs`.
 
 ## Architecture
 
@@ -112,3 +143,13 @@ The e2e suite uses `TEST_DATABASE_URL` (default `postgresql://postgres:postgres@
 Coverage includes auth, RBAC and ownership failures, owner and admin deactivation, limits and the self-deactivation cooldown, concurrent duplicate/limit/deactivation races, DB check constraints, and admin bootstrap (first boot, idempotent restart, concurrent replicas, and no promotion of an existing customer).
 
 CI (`.github/workflows/ci.yml`) runs typecheck, build, unit and e2e tests against Postgres, a schema-drift check, `npm audit`, and a Docker build.
+
+## Contributing
+
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[Code of Conduct](CODE_OF_CONDUCT.md) first. Report security problems privately, as described in
+[SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE) © Juan Avendaño
